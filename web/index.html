@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FocusNoise</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23161b26'/%3E%3Cpath d='M16 36c4-12 8-12 12 0s8 12 12 0 8-12 8 0' fill='none' stroke='%2363b3ed' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div class="brand">
+        <span id="statusDot" class="status-dot" aria-hidden="true"></span>
+        <div>
+          <h1>FocusNoise</h1>
+          <p id="statusText" class="status-text">停止中 · つなぎ目ゼロ無限ノイズ</p>
+        </div>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="preset-grid">
+        <button class="preset-card active" data-preset="brown" type="button">
+          <span class="preset-title">ブラウンノイズ</span>
+          <span class="preset-desc">深い低域 · 雑念を遮断</span>
+        </button>
+        <button class="preset-card" data-preset="pink" type="button">
+          <span class="preset-title">ピンクノイズ</span>
+          <span class="preset-desc">自然帯域 · 会話マスキング</span>
+        </button>
+        <button class="preset-card" data-preset="warm" type="button">
+          <span class="preset-title">ウォームフォーカス</span>
+          <span class="preset-desc">高域控えめ · 長時間向け</span>
+        </button>
+        <button class="preset-card" data-preset="rain" type="button">
+          <span class="preset-title">ソフトレイン</span>
+          <span class="preset-desc">非周期ゆらぎ · 雨音風</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="controls-card">
+      <div class="play-row">
+        <button id="playBtn" class="play-btn" type="button">
+          <span id="playIcon">▶</span>
+          <span id="playLabel">再生</span>
+        </button>
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <label for="volumeSlider">音量</label>
+          <span id="volumeValue" class="tabular">45%</span>
+        </div>
+        <input id="volumeSlider" type="range" min="0" max="100" value="45" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <label for="toneSlider">音の明るさ（ハイカット）</label>
+          <span id="toneValue" class="tabular">6.5 kHz</span>
+        </div>
+        <input id="toneSlider" type="range" min="400" max="16000" step="100" value="6500" />
+      </div>
+    </section>
+
+    <section class="timer-card">
+      <div class="timer-header">
+        <span>集中タイマー</span>
+        <span id="timerDisplay" class="timer-display tabular">OFF</span>
+      </div>
+      <div class="timer-presets">
+        <button class="timer-btn active" data-min="0" type="button">OFF</button>
+        <button class="timer-btn" data-min="25" type="button">25分</button>
+        <button class="timer-btn" data-min="50" type="button">50分</button>
+        <button class="timer-btn" data-min="90" type="button">90分</button>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>Space: 再生/停止 · ↑↓: 音量</span>
+    </footer>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
