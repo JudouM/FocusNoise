@@ -1,6 +1,9 @@
 import argparse
+import hmac
 import json
 import os
+import queue
+import secrets
 import shutil
 import subprocess
 import threading
@@ -14,6 +17,8 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent
 WEB_DIR = APP_DIR / "web"
 SETTINGS_PATH = APP_DIR / "settings.json"
+REMOTE_INFO_PATH = APP_DIR / "remote.json"
+DEFAULT_PORT = 47821
 
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -120,7 +125,85 @@ def save_settings(payload: dict) -> dict:
     return current
 
 
-def make_handler(tracker: ClientTracker):
+def normalize_command_action(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().lstrip("-/").lower()
+    if cleaned in ("play/pause", "play-pause", "playpause", "toggle"):
+        return "play-pause"
+    return None
+
+
+class EventBroker:
+    """Broadcasts server-sent events to connected UI clients."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subscribers: set[queue.Queue] = set()
+        self._closed = threading.Event()
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue()
+        with self._lock:
+            if self._closed.is_set():
+                q.put(None)
+                return q
+            self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            self._subscribers.discard(q)
+
+    def broadcast(self, event_name: str, data: dict) -> int:
+        with self._lock:
+            if self._closed.is_set():
+                return 0
+            subscribers = list(self._subscribers)
+        for q in subscribers:
+            q.put((event_name, data))
+        return len(subscribers)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed.set()
+            subscribers = list(self._subscribers)
+            self._subscribers.clear()
+        for q in subscribers:
+            q.put(None)
+
+    def is_closed(self) -> bool:
+        return self._closed.is_set()
+
+
+class FocusNoiseHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"
+
+
+def write_remote_info(port: int, token: str) -> None:
+    payload = {
+        "port": port,
+        "token": token,
+        "pid": os.getpid(),
+    }
+    tmp_path = REMOTE_INFO_PATH.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_path, REMOTE_INFO_PATH)
+
+
+def cleanup_remote_info(token: str) -> None:
+    try:
+        if not REMOTE_INFO_PATH.exists():
+            return
+        data = json.loads(REMOTE_INFO_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("pid") == os.getpid() and data.get("token") == token:
+            REMOTE_INFO_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def make_handler(tracker: ClientTracker, broker: EventBroker, token: str):
     class FocusNoiseHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -172,6 +255,48 @@ def make_handler(tracker: ClientTracker):
                 self._send_json(HTTPStatus.OK, load_settings())
                 return
 
+            if path == "/api/health":
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+
+            if path == "/api/events":
+                self.close_connection = True
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+
+                q = broker.subscribe()
+                try:
+                    self.wfile.write(b": connected\n\n")
+                    self.wfile.flush()
+                    while not broker.is_closed():
+                        try:
+                            item = q.get(timeout=15.0)
+                        except queue.Empty:
+                            if broker.is_closed():
+                                break
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                            continue
+
+                        if item is None:
+                            break
+                        event_name, payload = item
+                        msg = (
+                            f"event: {event_name}\n"
+                            f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        ).encode("utf-8")
+                        self.wfile.write(msg)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    pass
+                finally:
+                    broker.unsubscribe(q)
+                return
+
             self.send_error(HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
@@ -193,12 +318,33 @@ def make_handler(tracker: ClientTracker):
                 self._send_json(HTTPStatus.OK, {"ok": True})
                 return
 
+            if path == "/api/command":
+                if self.headers.get("Origin") is not None:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Origin header forbidden"})
+                    return
+                req_token = self.headers.get("X-FocusNoise-Token") or ""
+                if not hmac.compare_digest(req_token, token):
+                    self._send_json(HTTPStatus.UNAUTHORIZED, {"ok": False, "error": "Unauthorized"})
+                    return
+                action = normalize_command_action(body.get("action"))
+                if action is None:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Unknown or missing action"})
+                    return
+                clients = broker.broadcast("command", {"action": action})
+                self._send_json(HTTPStatus.OK, {"ok": True, "action": action, "clients": clients})
+                return
+
             self.send_error(HTTPStatus.NOT_FOUND)
 
     return FocusNoiseHandler
 
 
 def launch_app_window(url: str) -> None:
+    app_args = [
+        f"--app={url}",
+        "--window-size=430,600",
+    ]
+
     candidates = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -208,7 +354,7 @@ def launch_app_window(url: str) -> None:
     for exe in candidates:
         if os.path.isfile(exe):
             subprocess.Popen(
-                [exe, f"--app={url}", "--window-size=430,600"],
+                [exe, *app_args],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -218,7 +364,7 @@ def launch_app_window(url: str) -> None:
         found = shutil.which(cmd)
         if found:
             subprocess.Popen(
-                [found, f"--app={url}", "--window-size=430,600"],
+                [found, *app_args],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -227,17 +373,34 @@ def launch_app_window(url: str) -> None:
     webbrowser.open(url)
 
 
+def create_server(requested_port: int | None, handler) -> FocusNoiseHTTPServer:
+    if requested_port is not None:
+        return FocusNoiseHTTPServer(("127.0.0.1", requested_port), handler)
+    try:
+        return FocusNoiseHTTPServer(("127.0.0.1", DEFAULT_PORT), handler)
+    except OSError:
+        return FocusNoiseHTTPServer(("127.0.0.1", 0), handler)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="FocusNoise local infinite noise server")
-    parser.add_argument("--port", type=int, default=0, help="Port to bind (0 = auto)")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Port to bind (default: 47821, fallback to auto; 0 = auto)",
+    )
     parser.add_argument("--no-browser", action="store_true", help="Do not launch browser window")
     parser.add_argument("--stay-alive", action="store_true", help="Do not auto-exit on idle")
     args = parser.parse_args()
 
     tracker = ClientTracker()
-    handler = make_handler(tracker)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
+    broker = EventBroker()
+    token = secrets.token_hex(24)
+    handler = make_handler(tracker, broker, token)
+    server = create_server(args.port, handler)
     actual_port = server.server_address[1]
+    write_remote_info(actual_port, token)
     url = f"http://127.0.0.1:{actual_port}/"
 
     print(f"FocusNoise serving at {url}", flush=True)
@@ -247,6 +410,7 @@ def main() -> None:
             while True:
                 time.sleep(1.0)
                 if tracker.should_shutdown():
+                    broker.close()
                     server.shutdown()
                     break
 
@@ -260,6 +424,8 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        broker.close()
+        cleanup_remote_info(token)
         server.server_close()
 
 

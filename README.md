@@ -22,8 +22,21 @@ Python 標準ライブラリと Web Audio API（`AudioWorklet`）のみで動作
 
 ## 使い方
 
-- `FocusNoise.vbs` をダブルクリック（コンソール非表示で起動）
-- または `FocusNoise.bat` / `python server.py` で起動
+- `FocusNoise.exe` をダブルクリック（コンソール非表示で起動、既に起動中の場合は二重起動しません）
+- または `FocusNoise.vbs` / `FocusNoise.bat` / `python server.py` で起動
+
+### 外部コマンド操作
+
+起動中の FocusNoise に対し、再生 / 停止を切り替えられます。
+
+```powershell
+C:\myapp\FocusNoise\FocusNoise.exe -Play/pause
+```
+
+- 表記揺れとして `/playpause`・`-play-pause`・`-toggle`・`--cmd play/pause` や先頭ハイフンなしの `Play/pause` も受け付けます。
+- 未起動時や不明な引数が渡された場合、アプリを新規起動することはありません（有効なコマンドの未起動時は終了コード `0`、不明な引数は終了コード `1`）。
+- 起動直後に一度もウィンドウ内をクリックしていない状態で初回再生コマンドを送るとブラウザの自動再生制限が働く場合があります。その場合は一度ウィンドウ内の再生ボタンを押すか、Edge のメディア自動再生設定で `http://127.0.0.1:47821` を許可してください。
+- ランチャーの再ビルド: `python scripts\build_launcher.py`
 
 ### ショートカット
 

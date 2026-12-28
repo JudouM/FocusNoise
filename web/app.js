@@ -18,6 +18,8 @@
   let workletNode = null;
   let timerInterval = null;
   let saveTimer = null;
+  let playbackPending = false;
+  let eventSource = null;
 
   const statusDot = document.getElementById('statusDot');
   const statusText = document.getElementById('statusText');
@@ -43,6 +45,10 @@
   setInterval(sendHeartbeat, 2000);
 
   window.addEventListener('pagehide', () => {
+    if (eventSource) {
+      try { eventSource.close(); } catch {}
+      eventSource = null;
+    }
     const blob = new Blob([JSON.stringify({ clientId })], { type: 'application/json' });
     navigator.sendBeacon('/api/shutdown', blob);
   });
@@ -101,6 +107,9 @@
 
   async function startPlayback() {
     await ensureAudioGraph();
+    if (audioCtx.state !== 'running') {
+      throw new Error('自動再生がブロックされました（一度クリックして再生してください）');
+    }
 
     const now = audioCtx.currentTime;
     fadeGain.gain.cancelScheduledValues(now);
@@ -266,14 +275,40 @@
     });
   });
 
-  playBtn.addEventListener('click', () => {
+  function togglePlayback() {
+    if (playbackPending) return;
     if (state.isPlaying) {
       stopPlayback(0.05);
-    } else {
-      startPlayback().catch((err) => {
-        statusText.textContent = err.message || '再生エラー';
-      });
+      return;
     }
+    playbackPending = true;
+    startPlayback()
+      .catch((err) => {
+        statusText.textContent = err.message || '再生エラー';
+      })
+      .finally(() => {
+        playbackPending = false;
+      });
+  }
+
+  function connectEvents() {
+    if (eventSource) {
+      try { eventSource.close(); } catch {}
+      eventSource = null;
+    }
+    eventSource = new EventSource('/api/events');
+    eventSource.addEventListener('command', (ev) => {
+      try {
+        const payload = JSON.parse(ev.data);
+        if (payload && payload.action === 'play-pause') {
+          togglePlayback();
+        }
+      } catch {}
+    });
+  }
+
+  playBtn.addEventListener('click', () => {
+    togglePlayback();
   });
 
   volumeSlider.addEventListener('input', () => {
@@ -331,6 +366,7 @@
     applyVolume();
     applyTone();
     updateUI();
+    connectEvents();
   }
 
   init();
