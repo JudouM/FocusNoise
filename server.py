@@ -7,6 +7,7 @@ import os
 import queue
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -71,8 +72,9 @@ class ClientTracker:
             return
         now = time.monotonic()
         with self._lock:
-            if client_id in self._clients:
-                self._clients[client_id] = now - (self._heartbeat_timeout_sec - 3.0)
+            self._clients.pop(client_id, None)
+            if len(self._clients) == 0 and self._empty_since is None:
+                self._empty_since = now
 
     def should_shutdown(self) -> bool:
         now = time.monotonic()
@@ -92,7 +94,7 @@ class ClientTracker:
                 if self._empty_since is None:
                     self._empty_since = now
                     return False
-                return (now - self._empty_since) > 2.5
+                return (now - self._empty_since) > 1.5
 
             self._empty_since = None
             return False
@@ -628,6 +630,18 @@ class FocusNoiseHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
 
 
+class _ReusableFocusNoiseHTTPServer(FocusNoiseHTTPServer):
+    allow_reuse_address = True
+
+
+def _is_port_listening(host: str, port: int, timeout: float = 0.15) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def write_remote_info(port: int, token: str) -> None:
     payload = {
         "port": port,
@@ -851,6 +865,11 @@ def create_server(requested_port: int | None, handler) -> FocusNoiseHTTPServer:
     try:
         return FocusNoiseHTTPServer(("127.0.0.1", DEFAULT_PORT), handler)
     except OSError:
+        if not _is_port_listening("127.0.0.1", DEFAULT_PORT):
+            try:
+                return _ReusableFocusNoiseHTTPServer(("127.0.0.1", DEFAULT_PORT), handler)
+            except OSError:
+                pass
         return FocusNoiseHTTPServer(("127.0.0.1", 0), handler)
 
 

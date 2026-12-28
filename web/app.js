@@ -20,6 +20,8 @@
   let saveTimer = null;
   let playbackPending = false;
   let eventSource = null;
+  let graphReady = false;
+  let graphPromise = null;
 
   const statusDot = document.getElementById('statusDot');
   const statusText = document.getElementById('statusText');
@@ -70,31 +72,97 @@
     }, 120);
   }
 
-  async function ensureAudioGraph() {
+  function primeAudioContext() {
     if (!audioCtx) {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)({
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextCtor) {
+        throw new Error('このブラウザは Web Audio API に非対応です');
+      }
+      audioCtx = new AudioContextCtor({
         latencyHint: 'playback',
       });
-      await audioCtx.audioWorklet.addModule('/noise-worklet.js');
+    }
+    if (audioCtx.state === 'suspended') {
+      try {
+        audioCtx.resume().catch(() => {});
+      } catch {}
+    }
+    return audioCtx;
+  }
 
-      filterNode = audioCtx.createBiquadFilter();
-      filterNode.type = 'lowpass';
-      filterNode.Q.value = 0.707;
-      filterNode.frequency.value = state.toneHz;
+  function unlockAudioContextIfNeeded() {
+    if (audioCtx && audioCtx.state === 'suspended') {
+      try {
+        audioCtx.resume().catch(() => {});
+      } catch {}
+    }
+  }
 
-      fadeGain = audioCtx.createGain();
-      fadeGain.gain.value = 0.0;
+  async function tryResumeAudioContext(ctx, timeoutMs = 450) {
+    if (ctx.state === 'running') {
+      return true;
+    }
+    let timer = null;
+    try {
+      await Promise.race([
+        ctx.resume().catch(() => {}),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+    return ctx.state === 'running';
+  }
 
-      masterGain = audioCtx.createGain();
-      masterGain.gain.value = state.volume * state.volume;
+  async function ensureAudioGraph() {
+    const ctx = audioCtx || primeAudioContext();
 
-      filterNode.connect(fadeGain);
-      fadeGain.connect(masterGain);
-      masterGain.connect(audioCtx.destination);
+    if (!graphReady) {
+      if (!graphPromise) {
+        graphPromise = (async () => {
+          try {
+            await ctx.audioWorklet.addModule('/noise-worklet.js');
+
+            filterNode = ctx.createBiquadFilter();
+            filterNode.type = 'lowpass';
+            filterNode.Q.value = 0.707;
+            filterNode.frequency.value = state.toneHz;
+
+            fadeGain = ctx.createGain();
+            fadeGain.gain.value = 0.0;
+
+            masterGain = ctx.createGain();
+            masterGain.gain.value = state.volume * state.volume;
+
+            filterNode.connect(fadeGain);
+            fadeGain.connect(masterGain);
+            masterGain.connect(ctx.destination);
+
+            graphReady = true;
+          } catch (err) {
+            try { ctx.close(); } catch {}
+            if (audioCtx === ctx) {
+              audioCtx = null;
+            }
+            filterNode = null;
+            fadeGain = null;
+            masterGain = null;
+            graphReady = false;
+            graphPromise = null;
+            throw err;
+          }
+        })();
+      }
+      await graphPromise;
     }
 
-    if (audioCtx.state === 'suspended') {
-      await audioCtx.resume();
+    const running = await tryResumeAudioContext(ctx, 450);
+    if (!running) {
+      throw new Error('自動再生がブロックされました（一度クリックして再生してください）');
     }
   }
 
@@ -282,9 +350,18 @@
       return;
     }
     playbackPending = true;
+    try {
+      primeAudioContext();
+    } catch (err) {
+      console.error('[FocusNoise] playback failed:', err);
+      statusText.textContent = err?.message || '再生エラー';
+      playbackPending = false;
+      return;
+    }
     startPlayback()
       .catch((err) => {
-        statusText.textContent = err.message || '再生エラー';
+        console.error('[FocusNoise] playback failed:', err);
+        statusText.textContent = err?.message || '再生エラー';
       })
       .finally(() => {
         playbackPending = false;
@@ -335,7 +412,10 @@
     });
   });
 
+  document.addEventListener('pointerdown', unlockAudioContextIfNeeded);
+
   window.addEventListener('keydown', (e) => {
+    unlockAudioContextIfNeeded();
     if (e.code === 'Space' && document.activeElement?.tagName !== 'BUTTON') {
       e.preventDefault();
       playBtn.click();
