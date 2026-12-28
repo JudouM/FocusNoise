@@ -352,7 +352,24 @@
     }
   });
 
+  async function registerWindow() {
+    const originalTitle = document.title || 'FocusNoise';
+    const tag = `fn-${Math.random().toString(36).slice(2, 10).padEnd(8, '0')}`;
+    document.title = `${originalTitle} [${tag}]`;
+    try {
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 40)));
+      await fetch('/api/window/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId, tag }),
+      });
+    } catch {} finally {
+      document.title = originalTitle;
+    }
+  }
+
   async function init() {
+    registerWindow();
     try {
       const res = await fetch('/api/settings');
       const s = await res.json();
