@@ -1,5 +1,9 @@
+FocusNoise.exe
+src-tauri/target/
+src-tauri/gen/
 settings.json
 remote.json
+debug.log
 *.tmp
 __pycache__/
 *.py[cod]
